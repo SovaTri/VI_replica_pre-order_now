@@ -130,15 +130,24 @@ INJECTED_FIXES = r"""
         log('FINAL: React hydrated=' + (!!document.querySelector('._2qmne33') ? 'mask still present (may block)' : 'mask gone'), '');
     }, 10000);
     
-    /* === 温和唤醒 === */
-    function wakeObserver() {
-        window.dispatchEvent(new Event('resize'));
-        document.querySelectorAll('img[loading=\"lazy\"]').forEach(function(img) {
+    /* === 温和唤醒：只转lazy为eager，不触发resize（避免打断CSS动画）=== */
+    function wakeImages() {
+        document.querySelectorAll('img[loading="lazy"]').forEach(function(img) {
             img.loading = 'eager';
         });
+        /* 静默刷新已加载但尺寸为0的图片 */
+        document.querySelectorAll('img').forEach(function(img) {
+            if (img.complete && img.naturalWidth === 0 && img.src) {
+                var s = img.src;
+                img.src = '';
+                img.src = s;
+            }
+        });
     }
-    setTimeout(wakeObserver, 3000);
-    setTimeout(wakeObserver, 6000);
+    
+    /* 等动画播完后再唤醒（6s后，拼贴动画约4-5秒） */
+    setTimeout(wakeImages, 6000);
+    setTimeout(wakeImages, 10000);
     
     /* === 链接点击拦截 === */
     document.addEventListener('click', function(e) {
