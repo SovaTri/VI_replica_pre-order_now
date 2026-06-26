@@ -16,7 +16,7 @@ import threading
 
 # ============ 配置 ============
 LOCALE = sys.argv[1] if len(sys.argv) > 1 else 'en'
-PORT = 8000 if LOCALE == 'en' else 8001
+PORT = 8080 if LOCALE == 'en' else 8081
 DIRECTORY = f'archive/{LOCALE}'
 RESOURCE_DIRS = [DIRECTORY]
 
@@ -61,33 +61,86 @@ def build_all_caches():
     print(f"[cache] {file_count} files indexed ({len(PATH_CACHE)} path entries)")
 
 
-# ============ 注入修复脚本（保护动画——透明遮罩方案）============
+# ============ 注入修复脚本（诊断版——带可见面板）============
 INJECTED_FIXES = r"""
 <style>
-/* 关键修复：让加载遮罩透明（不删DOM、不display:none），让背后动画可见 */
-._2qmne33 {
-    opacity: 0 !important;
-    pointer-events: none !important;
+._2qmne33 { opacity: 0 !important; pointer-events: none !important; }
+/* 诊断面板 */
+#gta6-diag {
+    position: fixed; bottom: 10px; right: 10px; z-index: 999999;
+    background: rgba(0,0,0,0.85); color: #0f0; font: 11px monospace;
+    padding: 10px 14px; border-radius: 6px; max-width: 420px;
+    border: 1px solid #333; pointer-events: auto;
+}
+#gta6-diag .err { color: #f44; }
+#gta6-diag .warn { color: #fa0; }
+#gta6-diag .ok { color: #0f0; }
+#gta6-diag button { 
+    margin-top: 6px; padding: 4px 10px; font: 10px monospace;
+    background: #333; color: #fff; border: 1px solid #555; cursor: pointer;
 }
 </style>
+<div id="gta6-diag">
+    <div id="gta6-diag-content">Initializing...</div>
+    <button onclick="document.getElementById('gta6-diag').remove()">Close</button>
+</div>
 <script>
 (function(){
     'use strict';
+    var diag = document.getElementById('gta6-diag-content');
+    var lines = [];
+    function log(msg, cls) { lines.push('<span class=\"'+(cls||'')+'\">'+msg+'</span>'); diag.innerHTML = lines.join('<br>'); }
     
-    /* === 温和唤醒：只触发resize让IntersectionObserver响应 === */
+    log('=== GTA6 Mirror Diag ===', '');
+    log('URL: ' + location.href, '');
+    log('Time: ' + new Date().toLocaleTimeString(), '');
+    
+    // Check key elements after hydration
+    function checkState() {
+        var mask = document.querySelector('._2qmne33');
+        var poster = document.querySelector('[class*=\"poster\"]');
+        var shards = document.querySelectorAll('[class*=\"shard\"], [src*=\"shard\"]');
+        var imgs = document.querySelectorAll('img');
+        var lazyImgs = document.querySelectorAll('img[loading=\"lazy\"]');
+        
+        log('--- State ---', '');
+        log('._2qmne33 mask: ' + (mask ? 'EXISTS' : 'GONE'), mask ? 'warn' : 'ok');
+        if (mask) {
+            var style = window.getComputedStyle(mask);
+            log('  opacity: ' + style.opacity + '  pointerEvents: ' + style.pointerEvents, '');
+            log('  data-loading: ' + mask.getAttribute('data-loading'), '');
+        }
+        log('Poster element: ' + (poster ? 'YES' : 'NO'), poster ? 'ok' : 'err');
+        log('Shard elements: ' + shards.length, shards.length > 0 ? 'ok' : 'err');
+        log('Total <img>: ' + imgs.length, '');
+        log('Lazy <img>: ' + lazyImgs.length, lazyImgs.length > 0 ? 'warn' : 'ok');
+        
+        // Check for React errors
+        var errDiv = document.querySelector('[class*=\"error\"], [class*=\"Error\"]');
+        if (errDiv) log('React error element FOUND!', 'err');
+    }
+    
+    // Check at multiple intervals
+    setTimeout(function(){ log('--- 1s ---', ''); checkState(); }, 1000);
+    setTimeout(function(){ log('--- 3s ---', ''); checkState(); }, 3000);
+    setTimeout(function(){ log('--- 6s ---', ''); checkState(); }, 6000);
+    setTimeout(function(){ 
+        log('--- 10s ---', ''); 
+        checkState();
+        log('FINAL: React hydrated=' + (!!document.querySelector('._2qmne33') ? 'mask still present (may block)' : 'mask gone'), '');
+    }, 10000);
+    
+    /* === 温和唤醒 === */
     function wakeObserver() {
         window.dispatchEvent(new Event('resize'));
-        /* 懒加载图片 → 立即加载 */
-        document.querySelectorAll('img[loading="lazy"]').forEach(function(img) {
+        document.querySelectorAll('img[loading=\"lazy\"]').forEach(function(img) {
             img.loading = 'eager';
         });
     }
-    
-    /* 等React hydration完成后触发 */
     setTimeout(wakeObserver, 3000);
     setTimeout(wakeObserver, 6000);
     
-    /* === 链接点击拦截（站内导航）=== */
+    /* === 链接点击拦截 === */
     document.addEventListener('click', function(e) {
         var a = e.target.closest('a');
         if (!a) return;
@@ -98,32 +151,22 @@ INJECTED_FIXES = r"""
             if (href.indexOf('socialclub') !== -1) return;
             if (href.indexOf('store.') !== -1) return;
             if (href.indexOf('youtube') !== -1) return;
-            if (href.indexOf('twitter') !== -1) return;
-            if (href.indexOf('instagram') !== -1) return;
-            if (href.indexOf('facebook') !== -1) return;
-            e.preventDefault();
             var target = href.replace(/^https?:\/\/www\.rockstargames\.com/g, '');
             if (!target.startsWith('/')) target = '/' + target;
+            e.preventDefault();
             window.location.href = target;
         }
     }, true);
     
-    /* === 抑制 React hydration 警告 === */
+    /* === 抑制 hydration 警告 === */
     var origError = console.error;
     console.error = function() {
         var msg = arguments[0];
         if (typeof msg === 'string') {
-            if (msg.indexOf('Hydration') !== -1 || 
-                msg.indexOf('Minified React error') !== -1 ||
-                msg.indexOf('418') !== -1 ||
-                msg.indexOf('423') !== -1) {
-                return;
-            }
+            if (msg.indexOf('Hydration') !== -1 || msg.indexOf('418') !== -1 || msg.indexOf('423') !== -1) return;
         }
         origError.apply(console, arguments);
     };
-    
-    console.log('[GTA6 Mirror] ' + ('{locale}'.toUpperCase()) + ' — offline');
 })();
 </script>
 """.replace('{locale}', LOCALE)
@@ -356,7 +399,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     """多线程 TCP 服务器，每个请求一个线程"""
     allow_reuse_address = True
-    daemon_threads = True  # 线程随主进程退出
+    daemon_threads = True
+    
+    def server_bind(self):
+        import socket
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.socket.bind(self.server_address)
 
 
 
@@ -376,7 +424,7 @@ def main():
     print("Building file cache...")
     build_all_caches()
     
-    with ThreadedTCPServer(("", PORT), Handler) as httpd:
+    with ThreadedTCPServer(("0.0.0.0", PORT), Handler) as httpd:
         print(f"\n  Server ready: http://localhost:{PORT}")
         print(f"  Press Ctrl+C to stop\n")
         try:
