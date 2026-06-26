@@ -130,24 +130,41 @@ INJECTED_FIXES = r"""
         log('FINAL: React hydrated=' + (!!document.querySelector('._2qmne33') ? 'mask still present (may block)' : 'mask gone'), '');
     }, 10000);
     
-    /* === 温和唤醒：只转lazy为eager，不触发resize（避免打断CSS动画）=== */
-    function wakeImages() {
+    /* === 实时截获：所有新img立即设为eager（MutationObserver）=== */
+    var imgObserver = new MutationObserver(function(mutations) {
+        mutations.forEach(function(mutation) {
+            mutation.addedNodes.forEach(function(node) {
+                if (node.nodeType === 1) {
+                    if (node.tagName === 'IMG' && node.loading === 'lazy') {
+                        node.loading = 'eager';
+                    }
+                    if (node.querySelectorAll) {
+                        node.querySelectorAll('img[loading="lazy"]').forEach(function(img) {
+                            img.loading = 'eager';
+                        });
+                    }
+                }
+            });
+            // Also check changed attributes
+            if (mutation.type === 'attributes' && mutation.target.tagName === 'IMG' && 
+                mutation.target.loading === 'lazy') {
+                mutation.target.loading = 'eager';
+            }
+        });
+    });
+    imgObserver.observe(document.documentElement, { 
+        childList: true, subtree: true, attributes: true, attributeFilter: ['loading'] 
+    });
+    
+    /* 兜底：定时扫描（处理observer建立前已存在的元素）*/
+    function sweepLazy() {
         document.querySelectorAll('img[loading="lazy"]').forEach(function(img) {
             img.loading = 'eager';
         });
-        /* 静默刷新已加载但尺寸为0的图片 */
-        document.querySelectorAll('img').forEach(function(img) {
-            if (img.complete && img.naturalWidth === 0 && img.src) {
-                var s = img.src;
-                img.src = '';
-                img.src = s;
-            }
-        });
     }
-    
-    /* 等动画播完后再唤醒（6s后，拼贴动画约4-5秒） */
-    setTimeout(wakeImages, 6000);
-    setTimeout(wakeImages, 10000);
+    setTimeout(sweepLazy, 10);
+    setTimeout(sweepLazy, 500);
+    setTimeout(sweepLazy, 2000);
     
     /* === 链接点击拦截 === */
     document.addEventListener('click', function(e) {
