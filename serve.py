@@ -52,7 +52,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         return super().do_GET()
 
 if __name__ == '__main__':
-    print(f'GTA6 Mirror v2 — {LOCALE.upper()} — http://localhost:{PORT}')
+    print(f'\nGTA6 Mirror v2 — {LOCALE.upper()}')
+    print(f'  Local:  http://localhost:{PORT}')
+    print(f'  Offline-ready: all resources served from archive/')
+    print(f'  Third-party (GTM/CookieLaw) gracefully ignored')
+    print()
     socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.TCPServer(("", PORT), Handler) as httpd:
-        httpd.serve_forever()
+    with socketserver.TCPServer(("0.0.0.0", PORT), Handler) as httpd:
+        print(f'  Server ready on port {PORT}')
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            print('\nShutting down...')
+            httpd.server_close()
