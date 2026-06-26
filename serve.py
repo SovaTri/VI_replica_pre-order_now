@@ -261,33 +261,24 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         return False
     
     def _serve_patched_html(self, local_path):
-        """服务HTML文件：注入修复脚本 + 路径重写 + 剥离React Hydration"""
-        # 确保使用绝对路径
-        if not os.path.isabs(local_path):
-            local_path = os.path.abspath(local_path)
-        
+        """服务HTML文件：注入修复脚本 + 路径重写"""
         try:
             with open(local_path, 'r', encoding='utf-8') as f:
                 content = f.read()
-        except Exception as e:
-            print(f"ERROR reading {local_path}: {e}")
+        except Exception:
             self.send_error(500)
             return
         
-        print(f"  [SERVE] {local_path} ({len(content)} bytes), __next_f present: {'self.__next_f' in content}")
-        
-        # === 剥离 React Hydration ===
-        before = content.count('self.__next_f')
-        content = content.replace('self.__next_f', 'self.__NOPE_F')
-        content = content.replace('self.__next_s', 'self.__NOPE_S')
-        after = content.count('self.__next_f')
-        print(f"  [STRIP] __next_f: {before} → {after}")
-        
         # 路径重写：绝对URL → 保留/VI/前缀的本地路径
+        # 先处理带斜杠的（/VI/_next/...），再处理不带斜杠的（/VI 页面链接）
         content = content.replace('https://www.rockstargames.com/VI/', '/VI/')
         content = content.replace('https://www.rockstargames.com/VI', '/VI')
         
-        # HTML已由 preprocess_html.py 预处理（React hydration已剥离，修复已注入）
+        # 注入修复代码（在 </body> 之前）
+        if '</body>' in content:
+            content = content.replace('</body>', INJECTED_FIXES + '</body>')
+        else:
+            content += INJECTED_FIXES
         
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
@@ -352,22 +343,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         raw_path = self.path
         path = urllib.parse.unquote(raw_path.split('?')[0])
         
-        # 根路径处理
-        if path in ('/', '', '/VI', '/VI/'):
-            index_path = None
-            for candidate in ['VI/index.html', 'index.html']:
-                fp = os.path.join(DIRECTORY, candidate)
-                if not os.path.isabs(fp):
-                    fp = os.path.abspath(fp)
-                if os.path.exists(fp):
-                    index_path = fp
-                    break
-            if index_path:
-                print(f"  [SERVE] root → {index_path}")
-                self._serve_patched_html(index_path)
-                return
-            self.send_error(404)
-            return
+        print(f"  {raw_path}")
+        
+        # === [Error 1 修复] /_next/image?url=... URL解析 ===
         if path in ('/_next/image', '/VI/_next/image'):
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(raw_path).query)
             url_val = qs.get('url', [None])[0]
