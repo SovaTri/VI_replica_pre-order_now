@@ -61,38 +61,33 @@ def build_all_caches():
     print(f"[cache] {file_count} files indexed ({len(PATH_CACHE)} path entries)")
 
 
-# ============ 注入修复脚本（最小化版——不破坏动画）============
+# ============ 注入修复脚本（保护动画——透明遮罩方案）============
 INJECTED_FIXES = r"""
+<style>
+/* 关键修复：让加载遮罩透明（不删DOM、不display:none），让背后动画可见 */
+._2qmne33 {
+    opacity: 0 !important;
+    pointer-events: none !important;
+}
+</style>
 <script>
 (function(){
     'use strict';
     
-    /* === 温和的遮罩处理：只移除遮罩，不动body（保护动画）=== */
-    function gentleRemoveLoader() {
-        var masks = document.querySelectorAll('._2qmne33, [class*="_2qmne33"]');
-        if (masks.length === 0) return;  /* 遮罩已不存在，无需操作 */
-        
-        masks.forEach(function(m) {
-            if (m && m.parentNode) {
-                m.remove();
-            }
-        });
-        
-        /* 唤醒 IntersectionObserver（不碰body opacity）*/
+    /* === 温和唤醒：只触发resize让IntersectionObserver响应 === */
+    function wakeObserver() {
         window.dispatchEvent(new Event('resize'));
-        
-        /* 转换懒加载图片为立即加载 */
+        /* 懒加载图片 → 立即加载 */
         document.querySelectorAll('img[loading="lazy"]').forEach(function(img) {
             img.loading = 'eager';
         });
     }
     
-    /* 初次尝试：8秒后（动画已播完） */
-    setTimeout(gentleRemoveLoader, 8000);
-    /* 兜底：15秒后 */
-    setTimeout(gentleRemoveLoader, 15000);
+    /* 等React hydration完成后触发 */
+    setTimeout(wakeObserver, 3000);
+    setTimeout(wakeObserver, 6000);
     
-    /* === 链接点击拦截（站内导航用整页跳转代替SPA路由）=== */
+    /* === 链接点击拦截（站内导航）=== */
     document.addEventListener('click', function(e) {
         var a = e.target.closest('a');
         if (!a) return;
@@ -113,7 +108,7 @@ INJECTED_FIXES = r"""
         }
     }, true);
     
-    /* === 抑制 React hydration 警告（非关键错误不显示）=== */
+    /* === 抑制 React hydration 警告 === */
     var origError = console.error;
     console.error = function() {
         var msg = arguments[0];
@@ -128,7 +123,7 @@ INJECTED_FIXES = r"""
         origError.apply(console, arguments);
     };
     
-    console.log('[GTA6 Mirror] ' + ('{locale}'.toUpperCase()) + ' — offline mode');
+    console.log('[GTA6 Mirror] ' + ('{locale}'.toUpperCase()) + ' — offline');
 })();
 </script>
 """.replace('{locale}', LOCALE)
