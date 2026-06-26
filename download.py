@@ -190,13 +190,13 @@ def extract_urls_from_js(content):
     """从JS文件中提取资源引用"""
     urls = set()
     
-    # _next/static/media/xxx (排除尾部反斜杠和引号转义)
-    for m in re.finditer(r'_next/static/media/([a-zA-Z0-9_\-\.%]+)', content):
+    # _next/static/media/xxx (包含 ~ 等特殊字符)
+    for m in re.finditer(r'_next/static/media/([a-zA-Z0-9_\-\.~]+)', content):
         name = m.group(1).rstrip('\\/')
         urls.add(f"{SITE_PATH}/_next/static/media/{name}")
     
     # _next/static/chunks/xxx
-    for m in re.finditer(r'_next/static/chunks/([a-zA-Z0-9_\-\.%]+)', content):
+    for m in re.finditer(r'_next/static/chunks/([a-zA-Z0-9_\-\.~]+)', content):
         name = m.group(1).rstrip('\\/')
         urls.add(f"{SITE_PATH}/_next/static/chunks/{name}")
     

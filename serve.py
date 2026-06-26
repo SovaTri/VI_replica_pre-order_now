@@ -12,6 +12,7 @@ import re
 import json
 import urllib.parse
 import subprocess
+import threading
 
 # ============ 配置 ============
 LOCALE = sys.argv[1] if len(sys.argv) > 1 else 'en'
@@ -28,17 +29,36 @@ CDN_HOSTS = [
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-# ============ IMAGE_CACHE ============
-IMAGE_CACHE = {}
+# ============ 全路径缓存（解决性能问题）============
+PATH_CACHE = {}       # rel_path → abs_path 精确映射
+IMAGE_CACHE = {}      # filename → abs_path 模糊匹配
 
-def build_image_cache():
-    """启动时预建图片文件名→路径缓存，避免每次请求 os.walk（Error 9 修复）"""
-    count = 0
+def build_all_caches():
+    """启动时一次性遍历所有文件，建立两级缓存"""
+    file_count = 0
     for base_dir in RESOURCE_DIRS:
         if not os.path.exists(base_dir):
             continue
+        base_dir_abs = os.path.abspath(base_dir).replace('\\', '/')
         for root, dirs, files in os.walk(base_dir):
             for f in files:
+                fp = os.path.join(root, f).replace('\\', '/')
+                # 全路径缓存: 去掉 base_dir 前缀的相对路径
+                rel = fp
+                for bd in RESOURCE_DIRS:
+                    bd_abs = os.path.abspath(bd).replace('\\', '/')
+                    if rel.startswith(bd_abs + '/'):
+                        rel = rel[len(bd_abs)+1:]
+                        break
+                PATH_CACHE[rel] = fp
+                PATH_CACHE[rel.lower()] = fp  # 大小写不敏感
+                
+                # 文件名缓存（图片/媒体/字体）
+                if f.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.svg', '.gif',
+                                        '.mp4', '.webm', '.woff', '.woff2', '.json', '.js', '.css')):
+                    IMAGE_CACHE[f.lower()] = fp
+                file_count += 1
+    print(f"[cache] {file_count} files indexed ({len(PATH_CACHE)} path entries)")
                 if f.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.svg', '.gif',
                                         '.mp4', '.webm', '.woff', '.woff2', '.json')):
                     IMAGE_CACHE[f.lower()] = os.path.join(root, f).replace('\\', '/')
@@ -129,11 +149,10 @@ a, button, [role="button"], [tabindex] {
         }
     }
     
-    /* 在多个时间点尝试移除遮罩（React hydration有延迟） */
-    setTimeout(removeLoader, 500);
-    setTimeout(removeLoader, 1500);
-    setTimeout(removeLoader, 3000);
+    /* 在多个时间点尝试移除遮罩（React hydration有延迟，开场动画需要4+秒） */
+    setTimeout(removeLoader, 4000);
     setTimeout(removeLoader, 6000);
+    setTimeout(removeLoader, 10000);
     
     /* === [Error 2 修复] 链接点击拦截（绝不劫持pushState） === */
     document.addEventListener('click', function(e) {
@@ -203,34 +222,30 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     
     def find_local_file(self, path):
         """
-        [Error 7 修复] 多路径变体搜索 + 文件名模糊匹配
-        搜索策略：
-        1. 原路径
-        2. 去掉/添加 VI/ 前缀
-        3. 图片文件名模糊匹配（IMAGE_CACHE）
+        [Error 7 修复] 多路径变体搜索 — 优先使用 PATH_CACHE 秒查
         """
         path = path.lstrip('/')
         
-        # 路径变体
+        # 1. 精确缓存查找
+        if path in PATH_CACHE:
+            return PATH_CACHE[path]
+        if path.lower() in PATH_CACHE:
+            return PATH_CACHE[path.lower()]
+        
+        # 2. 路径变体（去掉/添加 VI/ 前缀）
         variations = [
-            path,
             path.replace('VI/', '', 1) if path.startswith('VI/') else None,
-            os.path.join('VI', path) if not path.startswith('VI/') else None,
+            'VI/' + path if not path.startswith('VI/') else None,
         ]
-        variations = [v.replace('\\', '/') for v in variations if v is not None]
+        for v in variations:
+            if v is None: continue
+            if v in PATH_CACHE: return PATH_CACHE[v]
+            if v.lower() in PATH_CACHE: return PATH_CACHE[v.lower()]
         
-        for base_dir in RESOURCE_DIRS:
-            for v in variations:
-                fp = os.path.join(base_dir, v).replace('\\', '/')
-                if os.path.exists(fp) and os.path.isfile(fp):
-                    return fp
-        
-        # 图片/媒体文件名模糊查找
-        if path.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.svg', '.gif',
-                                   '.mp4', '.webm', '.woff', '.woff2', '.json')):
-            filename = os.path.basename(path).lower()
-            if filename in IMAGE_CACHE:
-                return IMAGE_CACHE[filename]
+        # 3. 文件名模糊查找
+        filename = os.path.basename(path).lower()
+        if filename in IMAGE_CACHE:
+            return IMAGE_CACHE[filename]
         
         return None
     
@@ -413,6 +428,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_error(404)
 
 
+# ============ 多线程 HTTP 服务器（解决并发卡顿）============
+
+class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    """多线程 TCP 服务器，每个请求一个线程"""
+    allow_reuse_address = True
+    daemon_threads = True  # 线程随主进程退出
+
+
+
 # ============ 启动 ============
 
 def main():
@@ -423,13 +447,13 @@ def main():
     print(f"\n{'='*60}")
     print(f"  GTA6 Mirror Server — {LOCALE.upper()} ({'English' if LOCALE == 'en' else 'Chinese'})")
     print(f"  http://localhost:{PORT}")
+    print(f"  Multi-threaded — handles concurrent requests")
     print(f"{'='*60}")
     
     print("Building file cache...")
-    build_image_cache()
+    build_all_caches()
     
-    socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.TCPServer(("", PORT), Handler) as httpd:
+    with ThreadedTCPServer(("", PORT), Handler) as httpd:
         print(f"\n  Server ready: http://localhost:{PORT}")
         print(f"  Press Ctrl+C to stop\n")
         try:
