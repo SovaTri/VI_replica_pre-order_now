@@ -3,7 +3,7 @@ GTA6 官网本地镜像 v2 — 零修改方案
 完全不修改HTML，保留所有原始URL。
 CSS/JS/图片从本地archive服务，RSC payload原样保留。
 """
-import http.server, socketserver, os, sys, re, urllib.parse, subprocess
+import http.server, socketserver, os, sys, re, urllib.parse, subprocess, time
 
 LOCALE = sys.argv[1] if len(sys.argv) > 1 else 'en'
 PORT = 7000 if LOCALE == 'en' else 7001
@@ -36,32 +36,46 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.path = '/VI/index.html'
             return super().do_GET()
         
+        # _next/data → .html redirect (SPA navigation)
+        if '/_next/data/' in path:
+            clean = path
+            for pfx in ('/VI/_next/data/', '/_next/data/'):
+                if clean.startswith(pfx):
+                    clean = clean[len(pfx):]
+                    break
+            clean = re.sub(r'\.json$', '', clean)
+            parts = clean.split('/', 2)
+            if len(parts) >= 3:
+                clean = parts[2]
+            clean = clean or 'index'
+            self.path = '/VI/' + clean + '.html'
+            return super().do_GET()
+        
         # Extension-less → .html
         if not os.path.splitext(path)[1]:
             clean = path.lstrip('/')
-            test = clean + '.html'
-            if test in FILE_CACHE:
-                self.path = '/' + test
-                return super().do_GET()
-            # Try with VI/ prefix
-            test2 = 'VI/' + clean.lstrip('VI/') + '.html'
-            if test2 in FILE_CACHE:
-                self.path = '/' + test2
-                return super().do_GET()
+            for test in [clean + '.html', 'VI/' + clean.lstrip('VI/') + '.html']:
+                if test in FILE_CACHE:
+                    self.path = '/' + test
+                    return super().do_GET()
         
         return super().do_GET()
 
-if __name__ == '__main__':
+def main():
     print(f'\nGTA6 Mirror v2 — {LOCALE.upper()}')
     print(f'  Local:  http://localhost:{PORT}')
     print(f'  Offline-ready: all resources served from archive/')
-    print(f'  Third-party (GTM/CookieLaw) gracefully ignored')
+    print(f'  ({len(FILE_CACHE)//2} files indexed)')
     print()
     socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.TCPServer(("0.0.0.0", PORT), Handler) as httpd:
-        print(f'  Server ready on port {PORT}')
-        try:
+    try:
+        with socketserver.TCPServer(("0.0.0.0", PORT), Handler) as httpd:
+            print(f'  Server ready on port {PORT}')
             httpd.serve_forever()
-        except KeyboardInterrupt:
-            print('\nShutting down...')
-            httpd.server_close()
+    except OSError as e:
+        print(f'  ERROR: {e}')
+        print(f'  Port {PORT} may be in use. Try another port.')
+        sys.exit(1)
+
+if __name__ == '__main__':
+    main()
