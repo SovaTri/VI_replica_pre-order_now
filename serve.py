@@ -205,9 +205,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_error(500)
             return
         
-        # 路径重写：绝对URL → 本地路径
-        content = content.replace('https://www.rockstargames.com/VI/', '/')
-        content = content.replace('https://www.rockstargames.com/VI', '/')
+        # 路径重写：绝对URL → 保留/VI/前缀的本地路径
+        # 先处理带斜杠的（/VI/_next/...），再处理不带斜杠的（/VI 页面链接）
+        content = content.replace('https://www.rockstargames.com/VI/', '/VI/')
+        content = content.replace('https://www.rockstargames.com/VI', '/VI')
         
         # 注入修复代码（在 </body> 之前）
         if '</body>' in content:
