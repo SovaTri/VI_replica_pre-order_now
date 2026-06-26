@@ -90,6 +90,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     
     def do_GET(self):
         path = self.path.split('?')[0]
+        print(f"  [{self.command}] {path}")  # 打印每个请求
         
         # Root → VI/index.html
         if path in ('/', '/VI', '/VI/'):
