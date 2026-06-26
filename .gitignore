@@ -1,0 +1,5 @@
+archive/
+__pycache__/
+*.pyc
+nul
+.zcode_trash/
