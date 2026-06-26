@@ -59,112 +59,47 @@ def build_all_caches():
                     IMAGE_CACHE[f.lower()] = fp
                 file_count += 1
     print(f"[cache] {file_count} files indexed ({len(PATH_CACHE)} path entries)")
-                if f.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.svg', '.gif',
-                                        '.mp4', '.webm', '.woff', '.woff2', '.json')):
-                    IMAGE_CACHE[f.lower()] = os.path.join(root, f).replace('\\', '/')
-                    count += 1
-    print(f"[cache] {count} files indexed")
 
 
-# ============ 注入修复脚本 ============
+# ============ 注入修复脚本（最小化版——不破坏动画）============
 INJECTED_FIXES = r"""
-<style>
-/* 温和隐藏加载遮罩，不设 display:none（Error 4 修复——._2qmne33 是React根容器） */
-._2qmne33, [class*="Loader"], [class*="Preloader"], [class*="loading"] {
-    transition: opacity 0.5s ease-out !important;
-}
-/* 确保body可见 */
-body, #__next, [data-reactroot] {
-    opacity: 1 !important;
-    visibility: visible !important;
-}
-/* 恢复指针事件 */
-a, button, [role="button"], [tabindex] {
-    pointer-events: auto !important;
-}
-</style>
 <script>
 (function(){
     'use strict';
     
-    /* === 核心修复函数 === */
-    function removeLoader() {
-        /* [Error 4 修复] 延迟后从DOM彻底删除遮罩，触发IntersectionObserver */
-        var masks = document.querySelectorAll('._2qmne33, [class*="_2qmne33"], [class*="loading-mask"]');
+    /* === 温和的遮罩处理：只移除遮罩，不动body（保护动画）=== */
+    function gentleRemoveLoader() {
+        var masks = document.querySelectorAll('._2qmne33, [class*="_2qmne33"]');
+        if (masks.length === 0) return;  /* 遮罩已不存在，无需操作 */
+        
         masks.forEach(function(m) {
             if (m && m.parentNode) {
-                m.remove();  /* CRITICAL: .remove() 而非 opacity:0 */
+                m.remove();
             }
         });
         
-        /* 恢复body可见性 */
-        document.body.style.opacity = '1';
-        document.body.style.visibility = 'visible';
-        document.body.style.pointerEvents = 'auto';
-        document.documentElement.style.overflow = 'auto';
-        document.documentElement.style.overflowX = 'hidden';
+        /* 唤醒 IntersectionObserver（不碰body opacity）*/
+        window.dispatchEvent(new Event('resize'));
         
-        /* 清除React的滚动锁定属性 */
-        ['data-scroll-locked', 'data-loading', 'data-scroll', 'data-locked'].forEach(function(attr) {
-            document.body.removeAttribute(attr);
-            document.documentElement.removeAttribute(attr);
-        });
-        
-        /* 唤醒所有懒加载图片 */
+        /* 转换懒加载图片为立即加载 */
         document.querySelectorAll('img[loading="lazy"]').forEach(function(img) {
             img.loading = 'eager';
         });
-        
-        /* 强制刷新已存在但未加载的图片 */
-        document.querySelectorAll('img').forEach(function(img) {
-            if (img.complete && img.naturalWidth === 0) {
-                var src = img.getAttribute('src');
-                if (src) {
-                    img.src = '';
-                    img.src = src;
-                }
-            }
-            var srcset = img.getAttribute('srcset');
-            if (srcset) {
-                img.srcset = '';
-                img.srcset = srcset;
-            }
-        });
-        
-        /* 触发resize事件唤醒Next.js IntersectionObserver */
-        window.dispatchEvent(new Event('resize'));
-        setTimeout(function() { window.dispatchEvent(new Event('resize')); }, 300);
-        setTimeout(function() { window.dispatchEvent(new Event('resize')); }, 800);
-        
-        /* 取消所有可能锁定的pointer-events */
-        var allEls = document.querySelectorAll('*');
-        for (var i = 0; i < allEls.length; i++) {
-            var el = allEls[i];
-            var style = window.getComputedStyle(el);
-            if (style.pointerEvents === 'none' && 
-                (el.tagName === 'A' || el.tagName === 'BUTTON' || 
-                 el.hasAttribute('role') || el.onclick)) {
-                el.style.pointerEvents = 'auto';
-            }
-        }
     }
     
-    /* 在多个时间点尝试移除遮罩（React hydration有延迟，开场动画需要4+秒） */
-    setTimeout(removeLoader, 4000);
-    setTimeout(removeLoader, 6000);
-    setTimeout(removeLoader, 10000);
+    /* 初次尝试：8秒后（动画已播完） */
+    setTimeout(gentleRemoveLoader, 8000);
+    /* 兜底：15秒后 */
+    setTimeout(gentleRemoveLoader, 15000);
     
-    /* === [Error 2 修复] 链接点击拦截（绝不劫持pushState） === */
+    /* === 链接点击拦截（站内导航用整页跳转代替SPA路由）=== */
     document.addEventListener('click', function(e) {
         var a = e.target.closest('a');
         if (!a) return;
         var href = a.getAttribute('href');
         if (!href) return;
-        /* 只拦截站内链接 */
         if (href.indexOf('rockstargames.com/VI') !== -1 || 
-            href.indexOf('/VI/') === 0 || 
-            href.indexOf('/VI') === 0) {
-            /* 排除外部链接 */
+            href.indexOf('/VI/') === 0 || href.indexOf('/VI') === 0) {
             if (href.indexOf('socialclub') !== -1) return;
             if (href.indexOf('store.') !== -1) return;
             if (href.indexOf('youtube') !== -1) return;
@@ -172,14 +107,13 @@ a, button, [role="button"], [tabindex] {
             if (href.indexOf('instagram') !== -1) return;
             if (href.indexOf('facebook') !== -1) return;
             e.preventDefault();
-            /* 转换绝对URL为本地路径 */
             var target = href.replace(/^https?:\/\/www\.rockstargames\.com/g, '');
             if (!target.startsWith('/')) target = '/' + target;
             window.location.href = target;
         }
     }, true);
     
-    /* === 抑制 React hydration 错误（避免红色覆盖层） === */
+    /* === 抑制 React hydration 警告（非关键错误不显示）=== */
     var origError = console.error;
     console.error = function() {
         var msg = arguments[0];
@@ -191,17 +125,10 @@ a, button, [role="button"], [tabindex] {
                 return;
             }
         }
-        if (msg && msg.message && typeof msg.message === 'string') {
-            if (msg.message.indexOf('Hydration') !== -1 ||
-                msg.message.indexOf('418') !== -1 ||
-                msg.message.indexOf('423') !== -1) {
-                return;
-            }
-        }
         origError.apply(console, arguments);
     };
     
-    console.log('[GTA6 Mirror] ' + ('{locale}'.toUpperCase()) + ' version ready');
+    console.log('[GTA6 Mirror] ' + ('{locale}'.toUpperCase()) + ' — offline mode');
 })();
 </script>
 """.replace('{locale}', LOCALE)
