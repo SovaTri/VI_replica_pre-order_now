@@ -1,437 +1,240 @@
----
-name: "local-web-archive-debugger"
-description: "Debug and fix locally served archived websites (Next.js/React SPA). Invoke when a static copy of a modern JS-heavy website is missing images, has broken navigation, infinite reload loops, or lazy-load failures when served over localhost."
----
+# Skill: Modern Next.js Website Mirroring
 
-# Local Web Archive Debugger
-
-A systematic methodology for debugging, fixing, and optimizing locally-served archived copies of modern web applications (SPA/SSR/Next.js). Covers the full lifecycle: server setup, resource mapping, image loading, SPA routing hijack, lazy-load unlocks, and visual defect diagnosis.
+> **目标读者**：AI Agent  
+> **适用场景**：将 Next.js (App Router + Turbopack/Webpack) 网站镜像为本地离线存档  
+> **技能等级**：Advanced  
+> **沉淀来源**：rockstargames.com/VI 镜像项目完整调试经验
 
 ---
 
-## Module 1: Reusable Workflow Template
+## 触发条件
 
-### Phase 1 — Server Scaffolding
-```
-1. Determine resource base directories (mirror of original site structure)
-2. Write HTTP server that:
-   a. Listens on localhost (default: 8000)
-   b. Serves HTML with runtime path-patching
-   c. Handles /_next/image URL schema
-   d. Handles /_next/data → HTML fallback
-   e. Auto-suffixes extension-less routes with .html
-   f. Falls back to remote CDN for missing assets
-3. Pre-build an image filename cache (os.walk → dict) to O(1)-lookup
-```
-
-### Phase 2 — Baseline Test
-```
-1. Start server: python serve.py
-2. curl all critical paths: /, /page-name, /_next/image?url=..., /_next/data/...
-3. Verify all return 200
-```
-
-### Phase 3 — Visual Defect Diagnosis
-```
-1. Open browser at http://localhost:PORT
-2. Open DevTools Console (F12)
-3. Scroll entire page, note all placeholders / missing images
-4. Check Console for 404 errors
-5. Note behavioral oddities (refresh loops, frozen scroll, sticky loaders)
-```
-
-### Phase 4 — Targeted Fixes
-```
-For each defect category, apply the corresponding fix from Module 3.
-After each fix: restart server → hard refresh → re-evaluate
-```
-
-### Phase 5 — Git Versioning
-```
-Commit every meaningful fix atomically so you can bisect regressions.
-```
+当用户请求以下任务时激活此技能：
+- "镜像/下载/克隆/存档 某个 Next.js/React 网站"
+- "创建 xxx 网站的离线版本"
+- "下载 xxx 网站到本地浏览"
+- 涉及 Next.js App Router、RSC、Turbopack 等关键字的网站抓取
 
 ---
 
-## Module 2: Universal Debugging Checklist
+## 核心原则
 
-### Server-side
-- [ ] Can the server find `index.html` for `/` ?
-- [ ] Does `/_next/image?url=...` correctly parse and redirect ?
-- [ ] Does `/_next/data/{buildId}/{locale}/VI/{page}.json` strip buildId/locale and redirect to `{page}.html` ?
-- [ ] Do extension-less routes like `/VI/vice-city` auto-add `.html` ?
-- [ ] Are all image formats covered in the remote fallback list (`.jpg/.jpeg/.png/.webp/.svg/.gif`)?
-- [ ] Is there a pre-built image cache to avoid repeated `os.walk`?
+### 原则 0：零修改 HTML（最高优先级）
 
-### HTML Patching
-- [ ] Does the server replace `https://www.origin.com/base/` → `/` in served HTML?
-- [ ] Does it replace `"/base/` → `"/` in HTML attributes?
-- [ ] Are injected JS fixes placed before `</body>` to avoid hydration mismatch?
+**永远不要修改从官网下载的 HTML 文件。**
 
-### Image Loading
-- [ ] Have you scanned JS chunks (not just HTML) for `_next/static/media/*` references?
-- [ ] Have you scanned CSS files for `url()` references to fonts and images?
-- [ ] Do all referenced filenames exist in at least one resource directory?
-- [ ] Are image files valid (check file headers: `FF D8` for JPEG, `89 50 4E 47` for PNG)?
+原因：
+- `self.__next_f.push([...])` 是 React Server Components 的序列化数据
+- 任何字符串替换（包括URL改写）都会破坏 JSON 数据完整性
+- 破坏 RSC payload → React Hydration 异常 → 动画/交互全部异常
 
-### Browser-side
-- [ ] Is the loading mask div removed from DOM (not just hidden with opacity)?
-- [ ] Are lazy-loading images being woken up (remove `loading="lazy"`, dispatch `resize`)?
-- [ ] Does the SPA router hijack exist? If so, does it cause infinite reload?
-- [ ] Are hydration errors suppressed to prevent React crash?
-- [ ] Are `pointer-events: none` and `data-scroll-locked` being cleaned?
-
----
-
-## Module 3: Error Solution Catalog
-
-### Error 1: All Images 404
-
-**Symptoms**: Browser shows blank spaces or broken-image icons for all images. Server log shows 404.
-
-**Root Cause**: Modern frameworks use `/_next/image?url=...` for optimized images. The local server doesn't understand this URL format.
-
-**Fix** — Add `/_next/image` handler:
-```python
-if path in ('/_next/image', '/VI/_next/image'):
-    qs = urllib.parse.parse_qs(urllib.parse.urlparse(raw_path).query)
-    url_val = qs.get('url', [None])[0]
-    if url_val:
-        img = urllib.parse.unquote(url_val)
-        for prefix in ('/VI/', '/'):
-            if img.startswith(prefix):
-                img = img[len(prefix):]
-                break
-        self.path = '/' + img
-        return self.do_GET()
+```
+✅ 正确做法：HTML 原样保存，所有改编放在 HTTP 服务器层
+❌ 错误做法：修改 HTML 中的任何 URL、属性、或脚本内容
 ```
 
----
+### 原则 1：服务器层处理资源路由
 
-### Error 2: Sub-page Navigation Causes Browser Hang
+所有资源本地化的逻辑放在 HTTP 服务器中：
+- 文件路径查找 → O(1) 预建缓存
+- `/VI/_next/static/` → `archive/VI/_next/static/` 映射
+- `/_next/data/{buildId}/{locale}/...json` → `.html` 重定向
+- 无后缀路由 → 自动补 `.html`
 
-**Symptoms**: Clicking a link like "Vice City" freezes the page. No error in console, just eternal loading spinner.
+### 原则 2：递归扫描资源引用
 
-**Root Cause**: Next.js tries SPA client-side navigation via `history.pushState`, then fetches `/_next/data/{buildId}/{locale}/VI/{page}.json`. In a static copy, this JSON doesn't exist → JS crashes silently.
+仅解析 HTML 标签不够。必须：
+1. 下载所有 `.js` 和 `.css` 文件
+2. 扫描文件内容，正则提取 `_next/static/media/*` 和 `_next/static/chunks/*` 引用
+3. 迭代下载直到无新引用
 
-**Fix** — Two-pronged:
-1. Server-side: redirect `/_next/data/...` requests to `.html` files
-2. Browser-side: intercept link clicks and force full-page reload
-
-**Server code**:
-```python
-if path.startswith('/_next/data/') or path.startswith('/VI/_next/data/'):
-    clean = path
-    for pfx in ('/VI/_next/data/', '/_next/data/'):
-        if clean.startswith(pfx):
-            clean = clean[len(pfx):]
-            break
-    clean = re.sub(r'\.json$', '', clean)
-    parts = clean.split('/', 2)
-    if len(parts) >= 3:
-        clean = parts[2]        # strip buildId + locale
-    html_path = '/' + clean + '.html'
-    self.path = html_path
-    return self.do_GET()
-```
-
-**Browser code** (injected JS):
-```javascript
-document.addEventListener('click', function(e) {
-    var a = e.target.closest('a');
-    if (!a) return;
-    var h = a.getAttribute('href');
-    if (!h) return;
-    if (h.indexOf('rockstargames.com') !== -1 || h.indexOf('/VI') === 0 || h.indexOf('/') === 0) {
-        if (h.indexOf('socialclub') !== -1) return;
-        e.preventDefault();
-        var t = h.replace(/https?:\/\/www\.rockstargames\.com/g, '');
-        location.href = t;
-    }
-}, true);
-```
-
----
-
-### Error 3: Infinite Page Refresh Loop
-
-**Symptoms**: Server log shows endless `/` `/favicon.ico` `/` `/favicon.ico` pattern. Browser appears to flash/refresh continuously.
-
-**Root Cause**: `history.pushState` / `history.replaceState` was hijacked to redirect to `location.href`. But Next.js React Router internally calls `replaceState` during initialization → `location.href` triggers full reload → re-initialize → calls `replaceState` again → infinite loop.
-
-**Fix**: Never hijack `history.pushState` or `history.replaceState`. Only intercept actual user click events on links.
-
----
-
-### Error 4: Images Only Load When DevTools Is Open
-
-**Symptoms**: Images (especially lazily-loaded ones) appear only when F12 DevTools is open. Closing DevTools makes them disappear. Image at page bottom shows as yellow placeholder but becomes visible when F12 is toggled.
-
-**Root Cause**: The loading mask element `._2qmne33` is a `position: fixed` full-screen `<div>`. Previous fixes used `opacity: 0` to hide it, but the element **still occupies DOM space**. Next.js `<Image>` components use `IntersectionObserver` to trigger lazy loading when images scroll into the viewport. The invisible-but-present mask div blocks the Observer from detecting that images are visible → images never load.
-
-Opening F12 shrinks the viewport → triggers React `resize` → IntersectionObserver recalculates → images briefly appear. Closing F12 restores viewport → Observer again blocked.
-
-**Fix** — Delete the mask from DOM, wake up lazy images, dispatch resize:
-```javascript
-function removeLoader() {
-    var l = document.querySelector('._2qmne33');
-    if (l) { l.remove(); }  // CRITICAL: .remove(), not .style.opacity='0'
-
-    document.body.style.opacity = '1';
-    document.body.style.visibility = 'visible';
-
-    // Convert lazy images to eager
-    document.querySelectorAll('img[loading="lazy"]').forEach(function(img) {
-        img.loading = 'eager';
-    });
-
-    // Trigger re-load for any stalled images
-    document.querySelectorAll('img').forEach(function(img) {
-        if (img.complete && img.naturalWidth === 0) {
-            img.src = img.src;
-        }
-    });
-
-    // Wake up IntersectionObserver
-    window.dispatchEvent(new Event('resize'));
-    setTimeout(function() { window.dispatchEvent(new Event('resize')); }, 500);
-}
-setTimeout(removeLoader, 2500);
-```
-
----
-
-### Error 5: Missing Images from JS/CSS (Not in HTML)
-
-**Symptoms**: Some images never load even though HTML references are all 200. Console shows no errors because the URLs come from deep inside webpack chunks, not from `<img>` tags.
-
-**Root Cause**: Modern frameworks inline image paths inside JS bundles (webpack chunks). These paths are stored as JSON strings like `{"src":"/VI/_next/static/media/heroKeyArt.acb9b343.jpg"}`. The initial HTML-only scan misses them.
-
-**Fix** — Scan ALL files:
-```python
-for root, dirs, files in os.walk("_next/static"):
-    for f in files:
-        if not f.endswith((".js", ".css")): continue
-        with open(os.path.join(root, f), "r") as fh:
-            content = fh.read()
-        for m in re.finditer(r"_next/static/media/([^\"'\s\(\)]+)", content):
-            media_refs.add(m.group(1).rstrip(")"))
-```
-
-Then batch-download missing files from the origin CDN.
-
----
-
-### Error 6: File Exists on Disk but Server Returns 404
-
-**Symptoms**: `curl` confirms file exists at expected path, but browser shows 404 in Network tab.
-
-**Root Cause**: An old/stale server process is still bound to the port. New code changes are not taking effect because requests go to the old process.
-
-**Fix**:
-```bash
-# Kill all Python processes
-python -c "import os; os.system('taskkill /F /IM python.exe 2>nul')"
-# Restart server
-python serve.py
-```
-
----
-
-### Error 7: basePath Prefix Mismatch
-
-**Symptoms**: URLs in HTML have `/VI/` prefix but local files are at different depths. Server returns 404 even though the file exists somewhere.
-
-**Root Cause**: The original site uses `basePath: '/VI'` in Next.js config. Local files may be at `gta6_archive/_next/...` or `gta6_archive/VI/_next/...` depending on the download tool used.
-
-**Fix** — Multi-variant path search:
-```python
-def find_local_file(self, path):
-    path = path.lstrip('/')
-    variations = [
-        path,
-        path.replace('VI/', '', 1) if path.startswith('VI/') else None,
-        os.path.join('VI', path) if not path.startswith('VI/') else None,
-    ]
-    variations = [v for v in variations if v is not None]
-
-    for base_dir in RESOURCE_DIRS:
-        for v in variations:
-            full_path = os.path.join(base_dir, v)
-            if os.path.exists(full_path) and os.path.isfile(full_path):
-                return full_path
-```
-
-Plus filename-only fallback for images:
-```python
-if path.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.svg', '.gif')):
-    filename = os.path.basename(path).lower()
-    if filename in IMAGE_CACHE:
-        return IMAGE_CACHE[filename]
-```
-
----
-
-### Error 8: Mode Switch Redirects to Broken URL
-
-**Symptoms**: User clicks a UI toggle (static/dynamic mode) and gets sent to `/VI/` which returns 404.
-
-**Fix** — Treat `/VI/` and `/VI` as root:
-```python
-if path in ('/', '', '/favicon.ico', '/VI', '/VI/'):
-```
-
----
-
-### Error 9: Large Number of Slow os.walk Calls Freeze Server
-
-**Symptoms**: Server CPU spikes, response times exceed 5 seconds, browser shows "pending" for image requests.
-
-**Root Cause**: Every image request triggers a fresh `os.walk()` across all resource directories.
-
-**Fix** — Build a filename→path cache at server startup:
-```python
-IMAGE_CACHE = {}
-def build_image_cache():
-    for base_dir in RESOURCE_DIRS:
-        for root, dirs, files in os.walk(base_dir):
-            for f in files:
-                if f.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.svg', '.gif')):
-                    IMAGE_CACHE[f.lower()] = os.path.join(root, f)
-```
-
----
-
-## Module 4: Reference Architecture — `serve.py` Template
+### 原则 3：下载失败必须清理残留
 
 ```python
-import http.server
-import socketserver
-import os
-import urllib.parse
-import subprocess
-import re
+def download_file(url, local_path):
+    os.makedirs(os.path.dirname(local_path), exist_ok=True)
+    success = curl_download(url, local_path)
+    if not success:
+        # 关键：清理残留
+        if os.path.exists(local_path):
+            if os.path.isfile(local_path):
+                os.remove(local_path)
+            elif os.path.isdir(local_path):
+                shutil.rmtree(local_path)
+        return False
+    return True
+```
 
-PORT = 8000
-DIRECTORY = "archive"
-RESOURCE_DIRS = ["archive", "mirror/www.example.com"]
-IMAGE_CACHE = {}
+---
 
-def build_image_cache():
-    for base_dir in RESOURCE_DIRS:
-        for root, dirs, files in os.walk(base_dir):
-            for f in files:
-                if f.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.svg', '.gif')):
-                    IMAGE_CACHE[f.lower()] = os.path.join(root, f).replace('\\', '/')
+## 标准工作流程
 
+### Phase 1：嗅探
+
+```
+1. 请求目标URL，保存原始HTML
+2. 检测框架类型：
+   - self.__next_f.push() → Next.js App Router (RSC)
+   - __NEXT_DATA__ → Next.js Pages Router
+   - turbopack-*.js → Turbopack打包器
+3. 检测basePath（/VI、/zh 等前缀）
+4. 枚举所有子页面链接
+```
+
+### Phase 2：下载
+
+```python
+# 1. 解析HTML提取所有资源URL
+urls = set()
+for pattern in ['<link href=', '<script src=', '<img src=', '<source src=',
+                '<video src=', '<video poster=', 'srcSet=', 'self.__next_f.push']:
+    urls.update(extract_urls(pattern, html))
+
+# 2. 根据basePath确定本地存储路径
+def url_to_local(url, base_dir):
+    path = urllib.parse.urlparse(url).path
+    # 保留完整路径结构
+    return os.path.join(base_dir, path.lstrip('/'))
+
+# 3. 多线程下载所有资源
+with ThreadPoolExecutor(max_workers=8) as pool:
+    for url in urls:
+        pool.submit(download_file, url, local_path)
+
+# 4. 扫描JS/CSS，正则提取隐藏引用
+# 关键：正则必须包含 ~ 字符
+MEDIA_RE = r'_next/static/media/([a-zA-Z0-9_\-\.~]+)'
+CHUNK_RE = r'_next/static/chunks/([a-zA-Z0-9_\-\.~]+)'
+
+new_refs = set()
+for file in downloaded_js_css:
+    content = read_file(file)
+    new_refs.update(re.findall(MEDIA_RE, content))
+    new_refs.update(re.findall(CHUNK_RE, content))
+
+# 5. 迭代下载新引用，直到无新发现
+while new_refs:
+    download_all(new_refs)
+    new_refs = scan_again()
+```
+
+### Phase 3：服务器
+
+```python
+# 服务器核心结构
 class Handler(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, format, *args): pass
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=DIRECTORY, **kwargs)
-
-    def find_local_file(self, path):
-        path = path.lstrip('/')
-        variations = [
-            path,
-            path.replace('BASE/', '', 1) if path.startswith('BASE/') else None,
-            os.path.join('BASE', path) if not path.startswith('BASE/') else None,
-        ]
-        variations = [v for v in variations if v is not None]
-        for base_dir in RESOURCE_DIRS:
-            for v in variations:
-                fp = os.path.join(base_dir, v)
-                if os.path.exists(fp) and os.path.isfile(fp):
-                    return fp.replace('\\', '/')
-        if path.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.svg', '.gif')):
-            fn = os.path.basename(path).lower()
-            if fn in IMAGE_CACHE:
-                return IMAGE_CACHE[fn]
-        return None
-
+    
+    def __init__(self):
+        # 启动时预建全路径缓存
+        self.cache = build_file_cache(archive_dir)
+    
     def do_GET(self):
-        raw_path = self.path
-        path = urllib.parse.unquote(raw_path.split('?')[0])
-        print(f"  {raw_path}")
-
-        # [1] Handle /_next/image
-        if path in ('/_next/image', '/BASE/_next/image'):
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(raw_path).query)
-            url_val = qs.get('url', [None])[0]
-            if url_val:
-                img = urllib.parse.unquote(url_val)
-                for pfx in ('/BASE/', '/'):
-                    if img.startswith(pfx): img = img[len(pfx):]; break
-                self.path = '/' + img
-                return self.do_GET()
-
-        # [2] Handle /_next/data → .html
-        if path.startswith('/_next/data/') or path.startswith('/BASE/_next/data/'):
-            clean = path
-            for pfx in ('/BASE/_next/data/', '/_next/data/'):
-                if clean.startswith(pfx): clean = clean[len(pfx):]; break
-            clean = re.sub(r'\.json$', '', clean)
+        path = clean_path(self.path)
+        
+        # ① 根路径 → index.html
+        if is_root(path):
+            return serve_file('VI/index.html')
+        
+        # ② _next/data → .html 重定向
+        if '/_next/data/' in path:
+            clean = strip_prefixes(path, ['/VI/_next/data/', '/_next/data/'])
+            clean = clean.replace('.json', '')
             parts = clean.split('/', 2)
-            if len(parts) >= 3: clean = parts[2]
-            self.path = '/' + clean + '.html'
-            return self.do_GET()
+            page = parts[2] if len(parts) >= 3 else 'index'
+            return serve_file(f'VI/{page}.html')
+        
+        # ③ 精确文件查找（O(1)缓存）
+        file = find_in_cache(path)
+        if file:
+            return serve_raw(file)
+        
+        # ④ 无后缀 → .html
+        if not has_extension(path):
+            file = find_in_cache(path + '.html')
+            if file:
+                return serve_raw(file)
+        
+        # ⑤ VI/前缀变体
+        for variant in generate_variants(path):
+            file = find_in_cache(variant)
+            if file:
+                return serve_raw(file)
+        
+        return send_404()
+```
 
-        # [3] Root / base-path redirect
-        if path in ('/', '', '/BASE', '/BASE/'):
-            self._serve_index()
-            return
+### Phase 4：验证
 
-        # [4] File lookup + .html auto-suffix
-        local_path = self.find_local_file(path)
-        if not local_path and not os.path.splitext(path)[1]:
-            local_path = self.find_local_file(path + '.html')
+```python
+# 必须验证的路由
+critical_routes = [
+    '/',                          # 主页
+    '/VI/',                       # basePath根
+    '/VI/sub-page',               # 每个子页面（无后缀）
+    '/VI/sub-page.html',          # 每个子页面（.html）
+    '/_next/data/X/xx/VI/sub-page.json',  # RSC数据路由
+    '/VI/_next/static/chunks/turbopack-*.js',  # 运行时
+    '/VI/_next/static/media/poster.jpg',       # 关键图片
+]
 
-        if local_path:
-            if local_path.endswith('.html'):
-                self._serve_patched_html(local_path)
-                return
-            self._serve_static(local_path)
-            return
-
-        # [5] Remote fallback
-        if ('_next/' in path or path.endswith(('.js','.css','.mp4','.webm',
-            '.jpg','.jpeg','.png','.webp','.svg','.json','.woff','.woff2'))):
-            # Try origin CDN URLs...
-            pass
-
-        self.send_response(404); self.end_headers()
+for route in critical_routes:
+    assert http_get(route).status == 200, f"FAIL: {route}"
 ```
 
 ---
 
-## Module 5: Quick-Reference Decision Tree
+## 常见问题速查表
 
+| 症状 | 根因 | 修复 |
+|------|------|------|
+| 所有图片404 | Next.js `/_next/image?url=...` 路由未被处理 | 服务器解析 `url` 查询参数，重定向到本地文件 |
+| 子页面导航卡死 | `/_next/data/...json` 请求返回404 | 服务器重定向 `.json` → `.html` |
+| 页面无限刷新 | `history.pushState` 被劫持导致循环 | **绝不劫持 pushState**，只拦截 click 事件 |
+| 图片在DevTools打开时才加载 | `._2qmne33` 遮罩占据DOM空间，阻塞 IntersectionObserver | 设置遮罩 `pointer-events: none` + 触发 `resize` 事件 |
+| 图片缺失但HTML中有引用 | JS/CSS中的 `_next/static/media/*` 引用未被扫描 | 扫描所有 `.js` `.css` 文件，正则提取资源路径 |
+| 文件存在但服务器返回404 | 旧进程占端口，新代码未生效 | `taskkill /F /IM python.exe` 后重启 |
+| Windows `0.0.0.0` 绑定失败 | IPv6/IPv4双栈冲突 | 显式绑定 `127.0.0.1` |
+| 缓存key错误导致文件找不到 | `os.walk` 返回相对路径，与绝对路径模式不匹配 | 统一使用绝对路径 |
+| 含 `~` 文件名被漏掉 | 正则字符集不完整 | 确保 `[a-zA-Z0-9_\-\.~]` 包含所有特殊字符 |
+
+---
+
+## 关键调试技术
+
+### 对照实验
+同时启动多个服务器，仅改变一个变量：
 ```
-Browser shows: blank/white page
-  → Check: server running? correct port? index.html exists?
-  → Fix: start server, verify with curl
-
-Browser shows: page loads but no images
-  → Check: server terminal for 404 on /_next/image?url=...
-  → Fix: implement /_next/image handler
-
-Browser shows: page loads, some images work, some don't
-  → Check: are missing images in JS chunks but not in HTML?
-  → Fix: scan JS/CSS for media refs, download from CDN
-
-Browser shows: page reloads endlessly
-  → Check: did you hijack history.pushState?
-  → Fix: remove pushState hijack, use click-interception only
-
-Browser shows: images only load when F12 is open
-  → Check: is loading mask still in DOM?
-  → Fix: .remove() the mask, dispatch 'resize' event
-
-Browser shows: click → hang forever
-  → Check: is Next.js trying /_next/data/... API call?
-  → Fix: redirect /_next/data → .html, intercept link clicks
-
-Browser shows: broken image icon, server shows 404
-  → Check: does file exist on disk? is port occupied by old process?
-  → Fix: kill old process, verify path variations, check IMAGE_CACHE
+端口9000：零修改（基准组）
+端口9090：仅路径替换（测试变量A）
+端口8080：路径替换+注入（测试变量B）
 ```
+浏览器打开三个标签页对比，立即确定哪个修改导致了问题。
+
+### 请求日志
+在每个 `do_GET` 入口打印请求路径，捕获真实的浏览器请求：
+```python
+print(f"[{self.command}] {path}")
+```
+
+### 诊断面板注入
+在HTML `</body>` 前注入可视化诊断面板，显示：
+- React Hydration 状态（`data-loading` 属性变化）
+- 关键DOM元素存在性（shard碎片、poster容器）
+- 图片加载进度（total/lazy/eager）
+- 多时间点快照（1s/3s/6s/10s）
+
+---
+
+## 禁止事项
+
+1. ❌ **绝不修改下载的HTML文件**（包括字符串替换URL）
+2. ❌ **绝不劫持 `history.pushState` 或 `replaceState`**（导致无限刷新）
+3. ❌ **绝不对 `._2qmne33` 或其他遮罩元素使用 `display: none`**（这可能就是React根容器）
+4. ❌ **绝不在HTML中替换 `self.__next_f` 变量名**（破坏RSC Hydration）
+5. ❌ **绝不依赖浏览器缓存作为离线方案**（缓存不受控，会过期）
+
+---
+
+*技能版本: 1.0*  
+*基于: rockstargames.com/VI 镜像项目（2026-06-27）*  
+*适用范围: Next.js 13+ App Router, Turbopack, React Server Components*
