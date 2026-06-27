@@ -1,5 +1,35 @@
+# 媒体资源（大文件，不上传GitHub）
 archive/
+
+# Python
 __pycache__/
 *.pyc
+*.pyo
+
+# 系统文件
 nul
+Thumbs.db
+desktop.ini
+
+# 临时/调试脚本
+*_routes.py
+*_media.py
+*_images.py
+diagnose.py
+batch_download*.py
+check_*.py
+debug_*.py
+serve_raw.py
+serve_minimal.py
+preprocess_html.py
+
+# 日志
+*.log
+requests.log
+
+# IDE
+.vscode/
+.idea/
+
+# 回收站
 .zcode_trash/
